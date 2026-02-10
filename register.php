@@ -60,5 +60,4 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             </form>
         <?php endif; ?>
     </div>
-</body>
-</html>
+<?php require 'footer.php'; ?>

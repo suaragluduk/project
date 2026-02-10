@@ -2,10 +2,11 @@
 require 'config.php';
 require 'header.php';
 
+$userRole = $_SESSION['role'] ?? 'karyawan';
+
 // --- LOGIC ADD PROJECT ---
 if (isset($_POST['add_project'])) {
     try {
-        // Upload Handling
         $docPath = "";
         if (isset($_FILES['contract_doc']) && $_FILES['contract_doc']['error'] == 0) {
             $targetDir = "uploads/";
@@ -30,23 +31,47 @@ if (isset($_POST['add_project'])) {
     }
 }
 
-// --- LOGIC DELETE PROJECT (Tombol Minus) ---
+// --- LOGIC DELETE PROJECT ---
 if (isset($_GET['delete_id'])) {
+    // Admin Only delete project? (Opsional, di sini kita biarkan semua bisa hapus project dulu)
     $stmt = $pdo->prepare("DELETE FROM projects WHERE id = ?");
     $stmt->execute([$_GET['delete_id']]);
-    // Hapus file fisik jika perlu (opsional)
     header("Location: dashboard.php");
 }
 
-// --- STATISTIC DATA ---
+// --- FILTER QUERY LOGIC ---
+// Jika Admin: True (1=1). Jika Karyawan: cg.created_by_role = 'karyawan'
+$roleFilter = ($userRole === 'admin') ? "1=1" : "cg.created_by_role = 'karyawan'";
+
+// 1. STATISTIC: TOTAL PROJECTS
 $stmt = $pdo->query("SELECT COUNT(*) as total_proj FROM projects");
 $totalProjects = $stmt->fetch()['total_proj'];
 
-$stmt = $pdo->query("SELECT SUM(total_cost) as grand_total FROM project_costs");
+// 2. STATISTIC: GRAND TOTAL COST (FILTERED)
+// Kita harus JOIN sampai ke cost_groups untuk cek siapa pembuatnya
+$sqlTotal = "SELECT SUM(pc.total_cost) as grand_total 
+             FROM project_costs pc 
+             JOIN cost_parameters cp ON pc.parameter_id = cp.id
+             JOIN cost_groups cg ON cp.group_id = cg.id
+             WHERE $roleFilter";
+
+$stmt = $pdo->query($sqlTotal);
 $grandTotal = $stmt->fetch()['grand_total'];
 
-// --- GET PROJECTS LIST ---
-$projects = $pdo->query("SELECT p.*, (SELECT SUM(total_cost) FROM project_costs WHERE project_id = p.id) as total_biaya FROM projects p ORDER BY created_at DESC")->fetchAll();
+// 3. GET PROJECTS LIST (FILTERED TOTAL COST PER PROJECT)
+// Subquery untuk menghitung total per project juga harus difilter
+$sqlProjects = "SELECT p.*, 
+                (
+                    SELECT SUM(pc.total_cost) 
+                    FROM project_costs pc 
+                    JOIN cost_parameters cp ON pc.parameter_id = cp.id
+                    JOIN cost_groups cg ON cp.group_id = cg.id
+                    WHERE pc.project_id = p.id AND $roleFilter
+                ) as total_biaya 
+                FROM projects p 
+                ORDER BY created_at DESC";
+
+$projects = $pdo->query($sqlProjects)->fetchAll();
 ?>
 
 <div class="row mb-4">
@@ -61,7 +86,7 @@ $projects = $pdo->query("SELECT p.*, (SELECT SUM(total_cost) FROM project_costs 
     <div class="col-md-6">
         <div class="card text-white bg-success mb-3">
             <div class="card-body">
-                <h5 class="card-title">Total Cost Exposure</h5>
+                <h5 class="card-title">Total Cost Exposure (<?= ucfirst($userRole) ?> View)</h5>
                 <p class="card-text fs-3"><?= formatRupiah($grandTotal ?? 0) ?></p>
             </div>
         </div>
@@ -116,38 +141,14 @@ $projects = $pdo->query("SELECT p.*, (SELECT SUM(total_cost) FROM project_costs 
       </div>
       <div class="modal-body">
         <div class="row">
-            <div class="col-md-6 mb-3">
-                <label>Nama Project</label>
-                <input type="text" name="project_name" class="form-control" required>
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>Customer Name</label>
-                <input type="text" name="customer_name" class="form-control" required>
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>Lokasi</label>
-                <input type="text" name="location" class="form-control">
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>Durasi (Hari)</label>
-                <input type="number" name="duration" class="form-control">
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>Nomor Kontrak</label>
-                <input type="text" name="contract_number" class="form-control">
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>Upload Dokumen Kontrak</label>
-                <input type="file" name="contract_doc" class="form-control">
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>PIC SABS</label>
-                <input type="text" name="pic_sabs" class="form-control">
-            </div>
-            <div class="col-md-6 mb-3">
-                <label>PIC Customer</label>
-                <input type="text" name="pic_customer" class="form-control">
-            </div>
+            <div class="col-md-6 mb-3"><label>Nama Project</label><input type="text" name="project_name" class="form-control" required></div>
+            <div class="col-md-6 mb-3"><label>Customer Name</label><input type="text" name="customer_name" class="form-control" required></div>
+            <div class="col-md-6 mb-3"><label>Lokasi</label><input type="text" name="location" class="form-control"></div>
+            <div class="col-md-6 mb-3"><label>Durasi (Hari)</label><input type="number" name="duration" class="form-control"></div>
+            <div class="col-md-6 mb-3"><label>Nomor Kontrak</label><input type="text" name="contract_number" class="form-control"></div>
+            <div class="col-md-6 mb-3"><label>Upload Dokumen Kontrak</label><input type="file" name="contract_doc" class="form-control"></div>
+            <div class="col-md-6 mb-3"><label>PIC SABS</label><input type="text" name="pic_sabs" class="form-control"></div>
+            <div class="col-md-6 mb-3"><label>PIC Customer</label><input type="text" name="pic_customer" class="form-control"></div>
         </div>
       </div>
       <div class="modal-footer">
@@ -158,6 +159,4 @@ $projects = $pdo->query("SELECT p.*, (SELECT SUM(total_cost) FROM project_costs 
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-</body>
-</html>
+<?php require 'footer.php'; ?>

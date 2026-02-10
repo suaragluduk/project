@@ -120,3 +120,5 @@ $fieldList = $fields->fetchAll();
         </div>
     </div>
 </div>
+
+<?php require 'footer.php'; ?>

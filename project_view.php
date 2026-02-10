@@ -3,6 +3,8 @@ require 'config.php';
 require 'header.php';
 
 $id = $_GET['id'] ?? 0;
+$userRole = $_SESSION['role'] ?? 'karyawan';
+
 $stmt = $pdo->prepare("SELECT * FROM projects WHERE id = ?");
 $stmt->execute([$id]);
 $project = $stmt->fetch();
@@ -22,16 +24,11 @@ if (isset($_POST['save_bulk_costs'])) {
                 $dynamic_data_clean = [];
                 
                 foreach($dynamic_data_raw as $key => $value) {
-                    // Hapus titik hanya jika input tersebut sepertinya angka format ribuan
-                    // Namun untuk amannya, kita simpan string aslinya untuk teks, 
-                    // dan bersihkan titik hanya untuk kalkulasi PHP nanti jika diperlukan.
-                    // Di sini kita bersihkan titik agar numeric value di DB bersih.
-                    
-                    // Cek sederhana: jika isinya hanya angka dan titik, bersihkan. Jika ada huruf, biarkan.
+                    // Bersihkan titik jika angka
                     if(preg_match('/^[0-9\.]+$/', $value)){
                         $dynamic_data_clean[$key] = str_replace('.', '', $value);
                     } else {
-                        $dynamic_data_clean[$key] = $value; // Teks biarkan
+                        $dynamic_data_clean[$key] = $value; 
                     }
                 }
                 
@@ -54,17 +51,33 @@ if (isset($_POST['save_bulk_costs'])) {
 
 // --- LOGIC DELETE ---
 if(isset($_GET['del_cost'])){
+    // Validasi: User hanya boleh hapus cost yang dia punya akses lihat
     $stmt = $pdo->prepare("DELETE FROM project_costs WHERE id = ?");
     $stmt->execute([$_GET['del_cost']]);
     echo "<script>window.location='project_view.php?id=$id';</script>";
 }
 
-// Data List
-$sql = "SELECT pc.*, cp.parameter_name, cg.group_name FROM project_costs pc JOIN cost_parameters cp ON pc.parameter_id = cp.id JOIN cost_groups cg ON cp.group_id = cg.id WHERE pc.project_id = ? ORDER BY pc.created_at DESC";
+// --- FILTER LOGIC ---
+$roleFilter = ($userRole === 'admin') ? "1=1" : "cg.created_by_role = 'karyawan'";
+
+// Data List (FILTERED)
+$sql = "SELECT pc.*, cp.parameter_name, cg.group_name, cg.created_by_role 
+        FROM project_costs pc 
+        JOIN cost_parameters cp ON pc.parameter_id = cp.id 
+        JOIN cost_groups cg ON cp.group_id = cg.id 
+        WHERE pc.project_id = ? AND $roleFilter
+        ORDER BY pc.created_at DESC";
+        
 $costs = $pdo->prepare($sql);
 $costs->execute([$id]);
 $costList = $costs->fetchAll();
-$groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetchAll();
+
+// Groups Dropdown (FILTERED)
+if($userRole === 'admin') {
+    $groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetchAll();
+} else {
+    $groups = $pdo->query("SELECT * FROM cost_groups WHERE created_by_role = 'karyawan' ORDER BY group_name ASC")->fetchAll();
+}
 ?>
 
 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -75,7 +88,7 @@ $groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetc
 
 <div class="card mb-5 shadow-sm border-primary">
     <div class="card-header bg-primary text-white">
-        <h5 class="mb-0"><i class="fas fa-calculator"></i> Add Cost (Smart Input)</h5>
+        <h5 class="mb-0"><i class="fas fa-calculator"></i> Add Cost (<?= ucfirst($userRole) ?> View)</h5>
     </div>
     <div class="card-body">
         <div class="mb-3">
@@ -83,7 +96,10 @@ $groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetc
             <select id="group_select" class="form-select">
                 <option value="">-- Pilih Group --</option>
                 <?php foreach($groups as $g): ?>
-                    <option value="<?= $g['id'] ?>"><?= htmlspecialchars($g['group_name']) ?></option>
+                    <option value="<?= $g['id'] ?>">
+                        <?= htmlspecialchars($g['group_name']) ?> 
+                        <?= ($userRole=='admin') ? '('.$g['created_by_role'].')' : '' ?>
+                    </option>
                 <?php endforeach; ?>
             </select>
         </div>
@@ -105,11 +121,16 @@ $groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetc
         <tbody>
             <?php $grandTotal = 0; foreach($costList as $c): $grandTotal += $c['total_cost']; $vals = json_decode($c['dynamic_values'], true); ?>
             <tr>
-                <td><strong><?= htmlspecialchars($c['parameter_name']) ?></strong><br><small><?= $c['group_name'] ?></small></td>
+                <td>
+                    <strong><?= htmlspecialchars($c['parameter_name']) ?></strong><br>
+                    <small><?= $c['group_name'] ?></small>
+                    <?php if($userRole === 'admin'): ?>
+                        <span class="badge bg-secondary ms-1" style="font-size: 0.6em"><?= $c['created_by_role'] ?></span>
+                    <?php endif; ?>
+                </td>
                 <td>
                     <ul class="mb-0 small text-muted ps-3">
                     <?php if($vals) foreach($vals as $k=>$v): 
-                        // Tampilkan format angka jika numerik, teks biasa jika bukan
                         $display = is_numeric(str_replace('.','',$v)) ? number_format((float)str_replace('.','',$v), 0, ',', '.') : $v;
                         if($v!=='') echo "<li>$k: <strong>$display</strong></li>"; 
                     endforeach; ?>
@@ -120,7 +141,7 @@ $groups = $pdo->query("SELECT * FROM cost_groups ORDER BY group_name ASC")->fetc
             </tr>
             <?php endforeach; ?>
         </tbody>
-        <tfoot class="table-light"><tr><td colspan="2" class="text-end fw-bold">TOTAL</td><td class="text-end fw-bold"><?= formatRupiah($grandTotal) ?></td><td></td></tr></tfoot>
+        <tfoot class="table-light"><tr><td colspan="2" class="text-end fw-bold">TOTAL (Role: <?= ucfirst($userRole) ?>)</td><td class="text-end fw-bold"><?= formatRupiah($grandTotal) ?></td><td></td></tr></tfoot>
     </table>
 </div>
 
@@ -132,26 +153,21 @@ document.addEventListener('DOMContentLoaded', function() {
     const loading = document.getElementById('loading_indicator');
     const errorArea = document.getElementById('error_area');
 
-    // --- FUNGSI FORMAT ANGKA ---
-    // Hanya dipanggil jika input bertipe Numeric
     window.formatRupiahInput = function(element) {
         let val = element.value.replace(/[^0-9]/g, '');
         element.value = val.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
         calculateRow(element.getAttribute('data-row-id'));
     };
     
-    // Fungsi pemicu kalkulasi untuk input text biasa (non-format)
-    // Agar saat user ketik teks/angka di field general, kalkulasi tetap jalan (siapa tau ada field lain yg berubah)
     window.triggerCalc = function(element) {
         calculateRow(element.getAttribute('data-row-id'));
     }
 
-    // --- FUNGSI KALKULASI PINTAR ---
     window.calculateRow = function(paramId) {
         const checkbox = document.getElementById(`check-${paramId}`);
         const totalField = document.getElementById(`total-cost-${paramId}`);
         
-        // 1. Multiplier
+        // Multiplier
         let multiplierTotal = 1;
         const multipliers = document.querySelectorAll(`.calc-multiplier[data-row-id="${paramId}"]`);
         multipliers.forEach(inp => {
@@ -159,7 +175,7 @@ document.addEventListener('DOMContentLoaded', function() {
             if(val > 0) multiplierTotal *= val;
         });
 
-        // 2. Price
+        // Price
         let priceTotal = 0;
         const prices = document.querySelectorAll(`.calc-price[data-row-id="${paramId}"]`);
         prices.forEach(inp => {
@@ -167,7 +183,7 @@ document.addEventListener('DOMContentLoaded', function() {
             priceTotal += val;
         });
 
-        // 3. Extra
+        // Extra
         let extraTotal = 0;
         const extras = document.querySelectorAll(`.calc-extra[data-row-id="${paramId}"]`);
         extras.forEach(inp => {
@@ -178,10 +194,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
 
-        // Hitung Grand Total
         let grandTotal = multiplierTotal * (priceTotal + extraTotal);
-        
-        // Update Field Total
         totalField.value = grandTotal.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
         
         if(grandTotal > 0 && checkbox) checkbox.checked = true;
@@ -191,11 +204,7 @@ document.addEventListener('DOMContentLoaded', function() {
         let inputField = document.getElementsByName(inputName)[0];
         if(inputField) {
             inputField.disabled = !checkbox.checked;
-            if(!checkbox.checked) {
-                inputField.value = ''; 
-            } else {
-                inputField.focus();
-            }
+            if(!checkbox.checked) { inputField.value = ''; } else { inputField.focus(); }
             calculateRow(rowId);
         }
     };
@@ -232,26 +241,15 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 if(p.fields) {
                     p.fields.forEach(f => {
-                        // --- PERBAIKAN UTAMA DISINI ---
-                        // Cek apakah Tipe Data NUMBER atau TEXT
                         let isNumeric = (f.field_type === 'number');
-                        
-                        // Event yang dipakai:
-                        // Jika Number -> formatRupiahInput (Paksa angka & titik)
-                        // Jika Text -> triggerCalc (Biarkan teks, tapi trigger hitungan siapa tau mempengaruhi)
                         let keyupEvent = isNumeric ? 'formatRupiahInput(this)' : 'triggerCalc(this)';
                         
-                        // Class Calculation hanya jika Number (agar field Text tidak ikut dijumlahkan)
                         let roleClass = '';
                         if(isNumeric) {
                             if(f.field_role === 'multiplier') roleClass = 'calc-multiplier border-danger';
                             else if(f.field_role === 'price') roleClass = 'calc-price border-success';
                             else if(f.field_role === 'extra') roleClass = 'calc-extra border-info';
                         }
-                        
-                        // Input Type HTML
-                        // Kita pakai 'text' untuk semua agar format 1.000.000 bisa masuk.
-                        // Tapi validasi JS yang membedakan.
 
                         if(f.field_role === 'extra') {
                             let inputName = `items[${p.id}][${f.field_label}]`;
@@ -277,7 +275,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     <td>
                         <div class="input-group">
                             <span class="input-group-text small fw-bold">Rp</span>
-                            <input type="text" id="total-cost-${p.id}" name="total_costs[${p.id}]" class="form-control fw-bold text-end bg-light" style="font-size: 1.1rem; min-width: 150px;" onkeyup="formatRupiahInput(this)" placeholder="0">
+                            <input type="text" id="total-cost-${p.id}" name="total_costs[${p.id}]" 
+                                   class="form-control fw-bold text-end bg-light" 
+                                   style="font-size: 1.1rem; min-width: 150px;" 
+                                   onkeyup="formatRupiahInput(this)" placeholder="0">
                         </div>
                     </td></tr>`;
             });
@@ -288,3 +289,5 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 </script>
+
+<?php require 'footer.php'; ?>
